@@ -1,0 +1,415 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Modelo Probit - Titanic</title>
+
+<style>
+body {
+    font-family: Arial, sans-serif;
+    background: #f0f4f8;
+    margin: 40px;
+    color: #243447;
+}
+.container {
+    max-width: 900px;
+    margin: auto;
+    background: white;
+    padding: 30px;
+    border-radius: 15px;
+}
+h1, h2 {
+    color: #17456b;
+}
+table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 20px 0;
+}
+th, td {
+    padding: 12px;
+    border: 1px solid #ddd;
+    text-align: center;
+}
+th {
+    background: #17456b;
+    color: white;
+}
+button {
+    background: #17456b;
+    color: white;
+    padding: 12px 20px;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+}
+select {
+    padding: 10px;
+}
+.resultado {
+    background: #e8f4ed;
+    padding: 20px;
+    margin-top: 20px;
+    border-radius: 8px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<h1>Modelo Probit: Supervivencia del Titanic</h1>
+
+<p>
+Estimación de la probabilidad de supervivencia
+de los miembros de la tripulación.
+</p>
+
+<p>Fuente: repositorio Rdatasets de GitHub.</p>
+
+<button onclick="estimarModelo()">
+    Cargar datos y estimar modelo
+</button>
+
+<p id="estado"></p>
+
+<h2>1. Datos históricos</h2>
+
+<div id="datos"></div>
+
+<h2>2. Resultados econométricos</h2>
+
+<div id="modelo"></div>
+
+<h2>3. Simulador de supervivencia</h2>
+
+<label>Sexo del tripulante:</label>
+
+<select id="sexo">
+    <option value="0">Masculino</option>
+    <option value="1">Femenino</option>
+</select>
+
+<button onclick="predecir()">Estimar probabilidad</button>
+
+<div class="resultado" id="prediccion">
+    Primero debe estimar el modelo.
+</div>
+
+<h2>4. Metodología</h2>
+
+<p>
+P(Y = 1 | X) = Φ(β₀ + β₁ × Female)
+</p>
+
+<p>
+La función Φ representa la distribución acumulada
+normal estándar. Los coeficientes se estiman por
+máxima verosimilitud para los dos grupos.
+</p>
+
+<a href="https://github.com/vincentarelbundock/Rdatasets/blob/master/csv/datasets/Titanic.csv"
+target="_blank">
+Consultar base de datos original
+</a>
+
+</div>
+
+<script>
+
+let beta0 = null;
+let beta1 = null;
+
+// Distribución normal acumulada
+function normalCDF(x) {
+
+    const signo = x < 0 ? -1 : 1;
+    const z = Math.abs(x) / Math.sqrt(2);
+
+    const t = 1 / (1 + 0.3275911 * z);
+
+    const erf = 1 - (
+        ((((1.061405429 * t - 1.453152027)
+        * t + 1.421413741)
+        * t - 0.284496736)
+        * t + 0.254829592)
+        * t * Math.exp(-z * z)
+    );
+
+    return 0.5 * (1 + signo * erf);
+}
+
+// Función de densidad normal
+function normalPDF(x) {
+    return Math.exp(-0.5 * x * x)
+        / Math.sqrt(2 * Math.PI);
+}
+
+// Inversa de la distribución normal acumulada
+function inverseNormal(p) {
+
+    if (p <= 0 || p >= 1) {
+        throw new Error("Probabilidad fuera del rango válido");
+    }
+
+    let inferior = -10;
+    let superior = 10;
+
+    for (let i = 0; i < 100; i++) {
+
+        let medio = (inferior + superior) / 2;
+
+        if (normalCDF(medio) < p) {
+            inferior = medio;
+        } else {
+            superior = medio;
+        }
+    }
+
+    return (inferior + superior) / 2;
+}
+
+// Cargar datos desde GitHub
+async function estimarModelo() {
+
+    const url =
+    "https://raw.githubusercontent.com/vincentarelbundock/Rdatasets/master/csv/datasets/Titanic.csv";
+
+    document.getElementById("estado").innerText =
+        "Cargando datos desde GitHub...";
+
+    try {
+
+        const response = await fetch(url);
+
+        if (!response.ok) {
+            throw new Error("No se pudo descargar el CSV");
+        }
+
+        const csv = await response.text();
+
+        const filas = csv.trim()
+            .split(/\r?\n/)
+            .slice(1);
+
+        let hombres = 0;
+        let mujeres = 0;
+
+        let sobrevHombres = 0;
+        let sobrevMujeres = 0;
+
+        filas.forEach(fila => {
+
+            const columnas = fila
+                .replace(/"/g, "")
+                .split(",");
+
+            const clase = columnas[1];
+            const sexo = columnas[2];
+            const sobrevivio = columnas[4];
+            const frecuencia = Number(columnas[5]);
+
+            // Seleccionar exclusivamente tripulantes
+            if (clase === "Crew") {
+
+                if (sexo === "Male") {
+
+                    hombres += frecuencia;
+
+                    if (sobrevivio === "Yes") {
+                        sobrevHombres += frecuencia;
+                    }
+                }
+
+                if (sexo === "Female") {
+
+                    mujeres += frecuencia;
+
+                    if (sobrevivio === "Yes") {
+                        sobrevMujeres += frecuencia;
+                    }
+                }
+            }
+        });
+
+        const total = hombres + mujeres;
+
+        const sobrevivientes =
+            sobrevHombres + sobrevMujeres;
+
+        const pH = sobrevHombres / hombres;
+        const pM = sobrevMujeres / mujeres;
+
+        // Estimación Probit por máxima verosimilitud
+        // Solución exacta para un predictor binario
+
+        beta0 = inverseNormal(pH);
+        beta1 = inverseNormal(pM) - beta0;
+
+        // Errores estándar mediante método delta
+
+        const varH =
+            pH * (1 - pH) /
+            (hombres * normalPDF(beta0) ** 2);
+
+        const varM =
+            pM * (1 - pM) /
+            (mujeres * normalPDF(beta0 + beta1) ** 2);
+
+        const se0 = Math.sqrt(varH);
+        const se1 = Math.sqrt(varH + varM);
+
+        const z0 = beta0 / se0;
+        const z1 = beta1 / se1;
+
+        const valorP0 =
+            2 * normalCDF(-Math.abs(z0));
+
+        const valorP1 =
+            2 * normalCDF(-Math.abs(z1));
+
+        // Log-verosimilitud del modelo
+
+        const logL =
+            sobrevHombres * Math.log(pH) +
+            (hombres - sobrevHombres) * Math.log(1 - pH) +
+            sobrevMujeres * Math.log(pM) +
+            (mujeres - sobrevMujeres) * Math.log(1 - pM);
+
+        const pTotal = sobrevivientes / total;
+
+        const logL0 =
+            sobrevivientes * Math.log(pTotal) +
+            (total - sobrevivientes) * Math.log(1 - pTotal);
+
+        const pseudoR2 = 1 - logL / logL0;
+
+        // Presentar datos históricos
+
+        document.getElementById("datos").innerHTML = `
+        <table>
+        <tr>
+            <th>Sexo</th>
+            <th>Total</th>
+            <th>Sobrevivientes</th>
+            <th>No sobrevivientes</th>
+            <th>Supervivencia</th>
+        </tr>
+        <tr>
+            <td>Masculino</td>
+            <td>${hombres}</td>
+            <td>${sobrevHombres}</td>
+            <td>${hombres - sobrevHombres}</td>
+            <td>${(pH * 100).toFixed(2)}%</td>
+        </tr>
+        <tr>
+            <td>Femenino</td>
+            <td>${mujeres}</td>
+            <td>${sobrevMujeres}</td>
+            <td>${mujeres - sobrevMujeres}</td>
+            <td>${(pM * 100).toFixed(2)}%</td>
+        </tr>
+        <tr>
+            <td>Total</td>
+            <td>${total}</td>
+            <td>${sobrevivientes}</td>
+            <td>${total - sobrevivientes}</td>
+            <td>${(pTotal * 100).toFixed(2)}%</td>
+        </tr>
+        </table>`;
+
+        // Presentar resultados del modelo
+
+        document.getElementById("modelo").innerHTML = `
+        <table>
+        <tr>
+            <th>Variable</th>
+            <th>Coeficiente</th>
+            <th>Error estándar</th>
+            <th>Estadístico Z</th>
+            <th>Valor p</th>
+        </tr>
+        <tr>
+            <td>Constante</td>
+            <td>${beta0.toFixed(4)}</td>
+            <td>${se0.toFixed(4)}</td>
+            <td>${z0.toFixed(4)}</td>
+            <td>${valorP0.toExponential(4)}</td>
+        </tr>
+        <tr>
+            <td>Sexo femenino</td>
+            <td>${beta1.toFixed(4)}</td>
+            <td>${se1.toFixed(4)}</td>
+            <td>${z1.toFixed(4)}</td>
+            <td>${valorP1.toExponential(4)}</td>
+        </tr>
+        </table>
+
+        <p><b>Observaciones:</b> ${total}</p>
+
+        <p><b>Log-verosimilitud:</b>
+        ${logL.toFixed(4)}</p>
+
+        <p><b>Pseudo R² de McFadden:</b>
+        ${pseudoR2.toFixed(4)}</p>
+
+        <p><b>Efecto marginal discreto:</b>
+        ${((pM - pH) * 100).toFixed(2)}
+        puntos porcentuales.</p>
+
+        <p><b>Modelo estimado:</b>
+        Φ(${beta0.toFixed(4)} +
+        ${beta1.toFixed(4)} × Female)</p>
+        `;
+
+        document.getElementById("estado").innerText =
+            "Modelo estimado correctamente.";
+
+        predecir();
+
+    } catch (error) {
+
+        beta0 = null;
+        beta1 = null;
+
+        document.getElementById("estado").innerText =
+            "Error: " + error.message;
+    }
+}
+
+// Predicción individual
+
+function predecir() {
+
+    if (beta0 === null) {
+        alert("Primero debe estimar el modelo");
+        return;
+    }
+
+    const female = Number(
+        document.getElementById("sexo").value
+    );
+
+    const probabilidad =
+        normalCDF(beta0 + beta1 * female);
+
+    document.getElementById("prediccion").innerHTML = `
+        <h3>Probabilidad estimada de supervivencia</h3>
+
+        <h1>${(probabilidad * 100).toFixed(2)}%</h1>
+
+        <p>Probabilidad de no sobrevivir:
+        ${((1 - probabilidad) * 100).toFixed(2)}%</p>
+
+        <progress value="${probabilidad}"
+        max="1" style="width:100%; height:25px;">
+        </progress>
+    `;
+}
+
+</script>
+
+</body>
+</html>
